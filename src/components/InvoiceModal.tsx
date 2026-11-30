@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Printer, Download, X, FileText, CheckCircle2 } from 'lucide-react';
+import { jsPDF } from 'jspdf';
 import { StoreSettings } from '../types';
 
 export interface PrintableInvoiceData {
@@ -53,45 +54,163 @@ export const InvoiceModal: React.FC<{
     window.print();
   };
 
-  const handleDownloadTextReceipt = () => {
-    const lines = [
-      `${storeName.toUpperCase()} - GST TAX INVOICE`,
-      `${address}`,
-      `DL No: ${dl1} / ${dl2} | GSTIN: ${gstin}`,
-      `Pharmacist: ${pharmacist} | Phone: ${phone}`,
-      `------------------------------------------------------------`,
-      `Invoice No: ${invoice.invoiceNumber} | Type: ${invoice.invoiceType}`,
-      `Date: ${invoice.date}`,
-      `Customer: ${invoice.customerName} (${invoice.customerMobile})`,
-      invoice.customerAddress ? `Address: ${invoice.customerAddress}` : '',
-      invoice.doctorName ? `Prescribed By: ${invoice.doctorName}` : '',
-      `------------------------------------------------------------`,
-      `ITEM | BATCH | QTY | RATE | GST% | TOTAL`,
-      ...invoice.items.map(
-        (it) =>
-          `${it.name} | Batch: ${it.batchNumber} | Qty: ${it.quantity} | ₹${it.unitPrice.toFixed(
-            2
-          )} | ${it.gstPercent}% | ₹${it.total.toFixed(2)}`
-      ),
-      `------------------------------------------------------------`,
-      `Taxable Subtotal: ₹${invoice.subtotal.toFixed(2)}`,
-      `CGST + SGST Total: ₹${invoice.gstAmount.toFixed(2)}`,
-      `Discount: -₹${invoice.discountAmount.toFixed(2)}`,
-      invoice.deliveryCharge !== undefined
-        ? `Delivery Charge: ₹${invoice.deliveryCharge.toFixed(2)}`
-        : '',
-      `GRAND TOTAL: ₹${invoice.totalAmount.toFixed(2)} (${invoice.paymentMethod})`,
-      `------------------------------------------------------------`,
-      `Get Well Soon! Medicines once sold are returnable only per pharmacy policy.`,
-    ].filter(Boolean);
+  const handleDownloadPdfInvoice = () => {
+    const doc = new jsPDF({
+      orientation: 'portrait',
+      unit: 'mm',
+      format: 'a4',
+    });
 
-    const blob = new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${invoice.invoiceNumber}.txt`;
-    a.click();
-    URL.revokeObjectURL(url);
+    let y = 18;
+
+    // Pharmacy Title & Statutory Header
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(16);
+    doc.setTextColor(3, 105, 161);
+    doc.text(storeName.toUpperCase(), 14, y);
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(11);
+    doc.setTextColor(15, 23, 42);
+    doc.text(`GST TAX INVOICE (${invoice.invoiceType})`, 196, y, { align: 'right' });
+
+    y += 6;
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(9);
+    doc.setTextColor(71, 85, 105);
+    doc.text(address, 14, y);
+    doc.text(`Invoice No: ${invoice.invoiceNumber}`, 196, y, { align: 'right' });
+
+    y += 5;
+    doc.text(`Drug Licence: ${dl1} / ${dl2}`, 14, y);
+    doc.text(`Date: ${invoice.date}`, 196, y, { align: 'right' });
+
+    y += 5;
+    doc.text(`GSTIN: ${gstin} | Helpline: ${phone}`, 14, y);
+    doc.text(`Payment Mode: ${invoice.paymentMethod}`, 196, y, { align: 'right' });
+
+    y += 5;
+    doc.text(`Reg. Pharmacist: ${pharmacist}`, 14, y);
+
+    y += 6;
+    doc.setDrawColor(203, 213, 225);
+    doc.line(14, y, 196, y);
+
+    // Patient / Customer Block
+    y += 7;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9.5);
+    doc.setTextColor(15, 23, 42);
+    doc.text(`Billed To: ${invoice.customerName}`, 14, y);
+    if (invoice.doctorName) {
+      doc.text(`Prescribed By: ${invoice.doctorName}`, 196, y, { align: 'right' });
+    }
+
+    y += 5;
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(9);
+    doc.setTextColor(71, 85, 105);
+    doc.text(`Mobile: ${invoice.customerMobile || 'N/A'}`, 14, y);
+    if (invoice.customerAddress) {
+      y += 5;
+      doc.text(`Delivery Address: ${invoice.customerAddress}`, 14, y);
+    }
+
+    // Table Header
+    y += 8;
+    doc.setFillColor(241, 245, 249);
+    doc.rect(14, y - 4.5, 182, 7, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.5);
+    doc.setTextColor(15, 23, 42);
+    doc.text('Medicine / Item Description', 16, y);
+    doc.text('Batch & Exp', 94, y);
+    doc.text('Qty', 132, y, { align: 'right' });
+    doc.text('Rate (Rs.)', 156, y, { align: 'right' });
+    doc.text('GST', 172, y, { align: 'right' });
+    doc.text('Total (Rs.)', 194, y, { align: 'right' });
+
+    y += 5;
+    doc.line(14, y - 2, 196, y - 2);
+
+    // Table Rows
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.5);
+    for (const item of invoice.items) {
+      if (y > 250) {
+        doc.addPage();
+        y = 20;
+      }
+      const cleanName = item.name.length > 42 ? item.name.slice(0, 39) + '...' : item.name;
+      const batchExp = `${item.batchNumber}${item.expiryDate ? ' (' + item.expiryDate.slice(0, 7) + ')' : ''}`;
+      doc.setTextColor(15, 23, 42);
+      doc.text(cleanName, 16, y);
+      doc.setTextColor(71, 85, 105);
+      doc.text(batchExp, 94, y);
+      doc.text(String(item.quantity), 132, y, { align: 'right' });
+      doc.text(item.unitPrice.toFixed(2), 156, y, { align: 'right' });
+      doc.text(`${item.gstPercent}%`, 172, y, { align: 'right' });
+      doc.setFont('helvetica', 'bold');
+      doc.setTextColor(15, 23, 42);
+      doc.text(item.total.toFixed(2), 194, y, { align: 'right' });
+      doc.setFont('helvetica', 'normal');
+      y += 6;
+    }
+
+    y += 2;
+    doc.line(14, y, 196, y);
+
+    // Totals Breakdown
+    y += 7;
+    doc.setFontSize(9);
+    doc.setTextColor(71, 85, 105);
+    doc.text('Taxable Value (Excl. GST):', 130, y);
+    doc.text(`Rs. ${invoice.subtotal.toFixed(2)}`, 194, y, { align: 'right' });
+
+    y += 5.5;
+    doc.text('CGST (6%) + SGST (6%):', 130, y);
+    doc.text(`Rs. ${invoice.gstAmount.toFixed(2)}`, 194, y, { align: 'right' });
+
+    if (invoice.discountAmount > 0) {
+      y += 5.5;
+      doc.setTextColor(5, 150, 105);
+      doc.text('Discount Savings:', 130, y);
+      doc.text(`-Rs. ${invoice.discountAmount.toFixed(2)}`, 194, y, { align: 'right' });
+    }
+
+    if (invoice.deliveryCharge !== undefined) {
+      y += 5.5;
+      doc.setTextColor(71, 85, 105);
+      doc.text('Home Delivery Charge:', 130, y);
+      doc.text(
+        invoice.deliveryCharge === 0 ? 'FREE (Rs. 0.00)' : `Rs. ${invoice.deliveryCharge.toFixed(2)}`,
+        194,
+        y,
+        { align: 'right' }
+      );
+    }
+
+    y += 7;
+    doc.setDrawColor(148, 163, 184);
+    doc.line(130, y - 4.5, 196, y - 4.5);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(11);
+    doc.setTextColor(15, 23, 42);
+    doc.text('Grand Total:', 130, y);
+    doc.text(`Rs. ${invoice.totalAmount.toFixed(2)}`, 194, y, { align: 'right' });
+
+    // Footer & Pharmacist Signatory
+    y += 14;
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    doc.setTextColor(100, 116, 139);
+    doc.text('1. All medicine batch numbers and expiry dates are verified prior to dispensing.', 14, y);
+    doc.text('2. Schedule H/H1 prescription drugs are sold strictly under Registered Pharmacist supervision.', 14, y + 4.5);
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(15, 23, 42);
+    doc.text(`Authorized Signatory: ${pharmacist}`, 196, y + 4.5, { align: 'right' });
+
+    doc.save(`${invoice.invoiceNumber}.pdf`);
   };
 
   return (
@@ -148,11 +267,11 @@ export const InvoiceModal: React.FC<{
 
             <button
               type="button"
-              onClick={handleDownloadTextReceipt}
-              className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              onClick={handleDownloadPdfInvoice}
+              className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" />
-              Download
+              Download PDF
             </button>
 
             <button

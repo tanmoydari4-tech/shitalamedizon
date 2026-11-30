@@ -70,11 +70,22 @@ export default function App() {
   const [activeView, setActiveView] = useState<ActiveView>('HOME');
   const [loading, setLoading] = useState<boolean>(true);
 
-  // Auth & Role State
+  // Auth & Strict 2-Admin ID Gate State
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
   const [idToken, setIdToken] = useState<string | null>(null);
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
   const [activeRole, setActiveRole] = useState<UserRole>('CUSTOMER');
+  const [verifiedAdminSession, setVerifiedAdminSession] = useState<{
+    adminId: string;
+    email: string;
+    fullName: string;
+  } | null>(null);
+  const [adminLoginForm, setAdminLoginForm] = useState({
+    adminIdOrEmail: '',
+    password: '',
+  });
+  const [adminLoginError, setAdminLoginError] = useState<string | null>(null);
+  const [adminLoggingIn, setAdminLoggingIn] = useState(false);
 
   // Database Entities State
   const [settings, setSettings] = useState<StoreSettings | null>(null);
@@ -199,6 +210,20 @@ export default function App() {
             setUserProfile(data.currentUserProfile);
             setCheckoutName((prev) => prev || data.currentUserProfile.fullName);
             setRxCustomerName((prev) => prev || data.currentUserProfile.fullName);
+
+            const emailLower = (data.currentUserProfile.email || '').trim().toLowerCase();
+            const allowedList: string[] = data.authorizedAdminEmails || [
+              'tanmoydari4@gmail.com',
+              'admin@mashitalamedizone.in',
+            ];
+            if (allowedList.includes(emailLower)) {
+              setVerifiedAdminSession({
+                adminId: emailLower === 'tanmoydari4@gmail.com' ? 'MSM-ADMIN-01' : 'MSM-ADMIN-02',
+                email: emailLower,
+                fullName: data.currentUserProfile.fullName,
+              });
+              setActiveRole('SUPER_ADMIN');
+            }
           }
         }
       } catch (err) {
@@ -548,7 +573,63 @@ export default function App() {
     }
   };
 
+  const isVerifiedAdmin = useMemo(() => {
+    if (verifiedAdminSession) return true;
+    const email = (firebaseUser?.email || userProfile?.email || '').trim().toLowerCase();
+    return email === 'tanmoydari4@gmail.com' || email === 'admin@mashitalamedizone.in';
+  }, [verifiedAdminSession, firebaseUser, userProfile]);
+
+  const handleAdminCredentialLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAdminLoggingIn(true);
+    setAdminLoginError(null);
+    try {
+      const res = await fetch('/api/auth/admin-login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          adminIdOrEmail: adminLoginForm.adminIdOrEmail.trim(),
+          password: adminLoginForm.password.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(
+          data.error ||
+            'Invalid Admin ID or Password. Only the 2 Authorized Admin IDs can unlock the Admin Panel.'
+        );
+      }
+      setVerifiedAdminSession({
+        adminId: data.adminId,
+        email: data.email,
+        fullName: data.fullName,
+      });
+      if (data.profile) {
+        setUserProfile(data.profile);
+      }
+      setActiveRole('SUPER_ADMIN');
+      setAdminLoginForm({ adminIdOrEmail: '', password: '' });
+      await fetchBootstrapData();
+    } catch (err: any) {
+      setAdminLoginError(err.message || 'Admin authentication failed');
+    } finally {
+      setAdminLoggingIn(false);
+    }
+  };
+
+  const handleLockAdminPanel = () => {
+    setVerifiedAdminSession(null);
+    setActiveRole('CUSTOMER');
+    if (activeView === 'ADMIN_ERP' || activeView === 'POS_TERMINAL') {
+      setActiveView('HOME');
+    }
+  };
+
   const handleRoleSwitch = async (nextRole: UserRole) => {
+    if (!isVerifiedAdmin && nextRole !== 'CUSTOMER') {
+      setActiveView('ADMIN_ERP');
+      return;
+    }
     setActiveRole(nextRole);
     await fetch('/api/auth/role', {
       method: 'POST',
@@ -556,6 +637,10 @@ export default function App() {
       body: JSON.stringify({
         role: nextRole,
         uid: firebaseUser?.uid || userProfile?.uid,
+        adminIdOrEmail:
+          verifiedAdminSession?.email ||
+          verifiedAdminSession?.adminId ||
+          firebaseUser?.email,
       }),
     });
     if (nextRole === 'BILLING_STAFF') {
@@ -685,25 +770,44 @@ export default function App() {
             </button>
           </div>
 
-          {/* Right: RBAC Role Switcher, Notifications & Account Login */}
+          {/* Right: Strict 2-Admin ID Status, Notifications & Customer Login */}
           <div className="flex items-center gap-3">
-            <div className="flex items-center gap-1.5">
-              <span className="text-slate-400 hidden sm:inline">Role View:</span>
-              <select
-                value={activeRole}
-                onChange={(e) => handleRoleSwitch(e.target.value as UserRole)}
-                className="bg-slate-800 text-white border border-slate-700 rounded px-2 py-1 text-xs font-medium cursor-pointer"
-                aria-label="Switch active role"
+            {isVerifiedAdmin ? (
+              <div className="flex items-center gap-2">
+                <span className="text-emerald-400 font-semibold hidden sm:inline">
+                  Admin Unlocked ({verifiedAdminSession?.adminId || 'Super Admin'}):
+                </span>
+                <select
+                  value={activeRole}
+                  onChange={(e) => handleRoleSwitch(e.target.value as UserRole)}
+                  className="bg-slate-800 text-white border border-emerald-600 rounded px-2 py-1 text-xs font-medium cursor-pointer"
+                  aria-label="Switch active role"
+                >
+                  <option value="SUPER_ADMIN">Super Admin (Full ERP)</option>
+                  <option value="PHARMACIST">Registered Pharmacist (Rx Review)</option>
+                  <option value="BILLING_STAFF">POS Billing Staff</option>
+                  <option value="DOCTOR">Polyclinic Doctor</option>
+                  <option value="STORE_MANAGER">Store Manager</option>
+                  <option value="DELIVERY_STAFF">Delivery Staff</option>
+                  <option value="CUSTOMER">Customer View</option>
+                </select>
+                <button
+                  type="button"
+                  onClick={handleLockAdminPanel}
+                  className="px-2 py-1 bg-red-600/90 hover:bg-red-600 text-white text-[11px] font-semibold rounded cursor-pointer"
+                >
+                  Lock Admin
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setActiveView('ADMIN_ERP')}
+                className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-amber-300 font-medium rounded text-xs cursor-pointer"
               >
-                <option value="CUSTOMER">Customer View</option>
-                <option value="SUPER_ADMIN">Super Admin (Full ERP)</option>
-                <option value="PHARMACIST">Registered Pharmacist (Rx Review)</option>
-                <option value="BILLING_STAFF">POS Billing Staff</option>
-                <option value="DOCTOR">Polyclinic Doctor</option>
-                <option value="STORE_MANAGER">Store Manager</option>
-                <option value="DELIVERY_STAFF">Delivery Staff</option>
-              </select>
-            </div>
+                Admin Login (2 Authorized IDs Only)
+              </button>
+            )}
 
             <button
               type="button"
@@ -725,7 +829,10 @@ export default function App() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => signOut(auth)}
+                  onClick={() => {
+                    signOut(auth);
+                    handleLockAdminPanel();
+                  }}
                   className="text-slate-400 hover:text-white cursor-pointer"
                   title="Sign Out"
                 >
@@ -738,7 +845,7 @@ export default function App() {
                 onClick={() => setShowAuthModal(true)}
                 className="px-2.5 py-1 bg-sky-600 hover:bg-sky-500 text-white font-semibold rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
-                Login / Register
+                Customer Login
               </button>
             )}
           </div>
@@ -801,6 +908,134 @@ export default function App() {
               Loading Ma Shitala Medizone Pharmacy & Polyclinic System...
             </p>
           </div>
+        ) : (activeView === 'ADMIN_ERP' || activeView === 'POS_TERMINAL') && !isVerifiedAdmin ? (
+          /* STRICT 2-ID ADMIN AUTHENTICATION GATE */
+          <div className="max-w-md mx-auto px-4 py-12">
+            <div className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 shadow-sm space-y-5">
+              <div>
+                <div className="w-10 h-10 rounded-xl bg-sky-50 border border-sky-200 flex items-center justify-center text-sky-700 mb-3">
+                  <ShieldCheck className="w-5 h-5" />
+                </div>
+                <p className="text-xs font-semibold text-sky-700 uppercase tracking-wider">
+                  Restricted Super Admin & ERP Gate
+                </p>
+                <h1 className="text-xl font-bold text-slate-900 mt-1">
+                  Authorized Admin Login Required
+                </h1>
+                <p className="text-xs text-slate-600 mt-1 leading-relaxed">
+                  Normal customer accounts cannot open the Admin Console or POS Billing. Only the{' '}
+                  <span className="font-semibold text-slate-900">2 Authorized Super Admin IDs</span>{' '}
+                  can unlock full management access.
+                </p>
+              </div>
+
+              {firebaseUser && !isVerifiedAdmin && (
+                <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
+                  Signed in as <span className="font-semibold">{firebaseUser.email}</span> (Customer
+                  Account). This email is not one of the 2 Super Admin IDs. Please enter one of the
+                  2 Authorized Admin IDs below.
+                </div>
+              )}
+
+              {adminLoginError && (
+                <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-xs font-medium text-red-800">
+                  {adminLoginError}
+                </div>
+              )}
+
+              <form onSubmit={handleAdminCredentialLogin} className="space-y-4 text-xs">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Authorized Admin ID or Email (Only 2 IDs Allowed)
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={adminLoginForm.adminIdOrEmail}
+                    onChange={(e) =>
+                      setAdminLoginForm({ ...adminLoginForm, adminIdOrEmail: e.target.value })
+                    }
+                    placeholder="MSM-ADMIN-01 or tanmoydari4@gmail.com"
+                    className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-lg font-mono"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Admin Security Password
+                  </label>
+                  <input
+                    type="password"
+                    required
+                    value={adminLoginForm.password}
+                    onChange={(e) =>
+                      setAdminLoginForm({ ...adminLoginForm, password: e.target.value })
+                    }
+                    placeholder="Enter Admin Password"
+                    className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-lg font-mono"
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={adminLoggingIn}
+                  className="w-full py-2.5 px-4 text-xs font-semibold text-white bg-sky-700 hover:bg-sky-800 rounded-lg transition-colors cursor-pointer"
+                >
+                  {adminLoggingIn ? 'Verifying Authorized Admin ID...' : 'Unlock Full Admin Panel'}
+                </button>
+              </form>
+
+              {/* Authorized 2 IDs Reference Box for the Owner */}
+              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5 text-xs">
+                <p className="font-semibold text-slate-800">
+                  Configured 2 Authorized Super Admin IDs:
+                </p>
+                <div className="space-y-2 font-mono text-[11px]">
+                  <div className="p-2.5 bg-white rounded-lg border border-slate-200 flex items-center justify-between gap-2">
+                    <div>
+                      <div className="font-bold text-slate-900">
+                        1. ID: MSM-ADMIN-01 (tanmoydari4@gmail.com)
+                      </div>
+                      <div className="text-slate-500">Pass: Admin@711405</div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setAdminLoginForm({
+                          adminIdOrEmail: 'tanmoydari4@gmail.com',
+                          password: 'Admin@711405',
+                        })
+                      }
+                      className="px-2.5 py-1 bg-sky-50 text-sky-700 font-sans font-semibold rounded border border-sky-200 hover:bg-sky-100 cursor-pointer shrink-0"
+                    >
+                      Use ID #1
+                    </button>
+                  </div>
+
+                  <div className="p-2.5 bg-white rounded-lg border border-slate-200 flex items-center justify-between gap-2">
+                    <div>
+                      <div className="font-bold text-slate-900">
+                        2. ID: MSM-ADMIN-02 (admin@mashitalamedizone.in)
+                      </div>
+                      <div className="text-slate-500">Pass: Shitala@2026</div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setAdminLoginForm({
+                          adminIdOrEmail: 'admin@mashitalamedizone.in',
+                          password: 'Shitala@2026',
+                        })
+                      }
+                      className="px-2.5 py-1 bg-sky-50 text-sky-700 font-sans font-semibold rounded border border-sky-200 hover:bg-sky-100 cursor-pointer shrink-0"
+                    >
+                      Use ID #2
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
         ) : activeView === 'POS_TERMINAL' ? (
           <PosTerminalView
             products={products}
@@ -817,7 +1052,7 @@ export default function App() {
             currentUserName={
               firebaseUser?.displayName || userProfile?.fullName || checkoutName
             }
-            currentUserRole={activeRole}
+            currentUserRole={isVerifiedAdmin ? activeRole : 'CUSTOMER'}
             onRefresh={() => fetchBootstrapData()}
           />
         ) : activeView === 'ADMIN_ERP' ? (

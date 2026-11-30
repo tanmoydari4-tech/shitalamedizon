@@ -56,9 +56,11 @@ export const SafeImage: React.FC<{
     );
   }
 
+  const resolvedSrc = src.startsWith('/src/assets/') ? `.${src}` : src;
+
   return (
     <img
-      src={src}
+      src={resolvedSrc}
       alt={alt}
       referrerPolicy="no-referrer"
       onError={() => setHasError(true)}

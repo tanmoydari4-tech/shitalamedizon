@@ -805,26 +805,75 @@ export async function ensureSeeded() {
   }
 }
 
+export const AUTHORIZED_ADMIN_EMAILS = [
+  'tanmoydari4@gmail.com',
+  'admin@mashitalamedizone.in',
+];
+
+export const AUTHORIZED_ADMIN_CREDENTIALS = [
+  {
+    adminId: 'MSM-ADMIN-01',
+    email: 'tanmoydari4@gmail.com',
+    password: 'Admin@711405',
+    fullName: 'Tanmoy Dari (Super Admin 1)',
+  },
+  {
+    adminId: 'MSM-ADMIN-02',
+    email: 'admin@mashitalamedizone.in',
+    password: 'Shitala@2026',
+    fullName: 'Ma Shitala Medizone (Super Admin 2)',
+  },
+];
+
+export function isAuthorizedAdmin(emailOrId?: string | null): boolean {
+  if (!emailOrId) return false;
+  const normalized = emailOrId.trim().toLowerCase();
+  return (
+    AUTHORIZED_ADMIN_EMAILS.includes(normalized) ||
+    AUTHORIZED_ADMIN_CREDENTIALS.some(
+      (c) =>
+        c.adminId.toLowerCase() === normalized ||
+        c.email.toLowerCase() === normalized
+    )
+  );
+}
+
 export async function getOrCreateProfile(uid: string, email: string, fullName?: string, mobile?: string) {
   try {
+    const normalizedEmail = (email || '').trim().toLowerCase();
+    const isSuperAdmin = isAuthorizedAdmin(normalizedEmail);
+    const assignedRole = isSuperAdmin ? 'SUPER_ADMIN' : 'CUSTOMER';
+
     const existing = await db.select().from(profiles).where(eq(profiles.uid, uid));
     if (existing.length > 0) {
+      // Ensure non-authorized accounts never retain SUPER_ADMIN
+      if (!isSuperAdmin && existing[0].role !== 'CUSTOMER') {
+        const downgraded = await db
+          .update(profiles)
+          .set({ role: 'CUSTOMER' })
+          .where(eq(profiles.uid, uid))
+          .returning();
+        return downgraded[0];
+      }
+      if (isSuperAdmin && existing[0].role === 'CUSTOMER') {
+        const upgraded = await db
+          .update(profiles)
+          .set({ role: 'SUPER_ADMIN' })
+          .where(eq(profiles.uid, uid))
+          .returning();
+        return upgraded[0];
+      }
       return existing[0];
     }
-
-    // First signed-in user or admin email gets SUPER_ADMIN capability so owner can test everything seamlessly,
-    // and can also switch roles in the Role Switcher.
-    const allProfiles = await db.select().from(profiles);
-    const defaultRole = allProfiles.length === 0 ? 'SUPER_ADMIN' : 'CUSTOMER';
 
     const inserted = await db
       .insert(profiles)
       .values({
         uid,
-        email,
+        email: normalizedEmail || email,
         fullName: fullName || email.split('@')[0] || 'Valued Customer',
         mobile: mobile || '+91 98300 00000',
-        role: defaultRole,
+        role: assignedRole,
         status: 'ACTIVE',
       })
       .onConflictDoUpdate({

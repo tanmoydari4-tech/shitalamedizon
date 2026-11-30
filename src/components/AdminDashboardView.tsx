@@ -22,6 +22,7 @@ import {
   Printer,
   AlertTriangle,
 } from 'lucide-react';
+import { jsPDF } from 'jspdf';
 import {
   Category,
   Product,
@@ -554,6 +555,67 @@ export const AdminDashboardView: React.FC<{
     link.download = `Ma_Shitala_Medizone_${reportType}_Report.csv`;
     link.click();
     URL.revokeObjectURL(url);
+  };
+
+  const handleExportPdfReport = () => {
+    const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+    let y = 18;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(15);
+    doc.setTextColor(3, 105, 161);
+    doc.text('MA SHITALA MEDIZONE - EXECUTIVE ERP REPORT', 14, y);
+
+    y += 6;
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(9);
+    doc.setTextColor(71, 85, 105);
+    doc.text(
+      `Generated: ${new Date().toLocaleString('en-IN')} | Licence: ${settings?.drugLicenseNo1 || 'WB/HWR/20B/14892'} | GSTIN: ${settings?.gstin || '19AABCM8492F1Z6'}`,
+      14,
+      y
+    );
+
+    y += 8;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(11);
+    doc.setTextColor(15, 23, 42);
+    doc.text('1. Financial & Operational Summary', 14, y);
+
+    y += 6;
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(9.5);
+    doc.text(`Total Combined Revenue: Rs. ${stats.totalRevenue.toFixed(2)}`, 16, y);
+    doc.text(`Online Medicine Store Revenue: Rs. ${stats.onlineRevenue.toFixed(2)} (${orders.length} Orders)`, 16, y + 5.5);
+    doc.text(`Physical POS Counter Revenue: Rs. ${stats.posRevenue.toFixed(2)} (${posSales.length} Bills)`, 16, y + 11);
+    doc.text(`Total Polyclinic Appointments: ${appointments.length} | Active Doctors: ${doctors.length}`, 16, y + 16.5);
+    doc.text(`Total Catalogue Products: ${products.length} | Total Units in Stock: ${stats.totalStock}`, 16, y + 22);
+
+    y += 32;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(11);
+    doc.text('2. Recent Online & POS Sales Transactions', 14, y);
+
+    y += 6;
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.5);
+    orders.slice(0, 10).forEach((o) => {
+      doc.text(
+        `[ONLINE] ${o.orderNumber} | ${o.customerName} (${o.deliveryArea}) | Rs. ${o.totalAmount} | ${o.orderStatus}`,
+        16,
+        y
+      );
+      y += 5;
+    });
+    posSales.slice(0, 10).forEach((s) => {
+      doc.text(
+        `[POS] ${s.invoiceNumber} | ${s.customerName} (${s.paymentMethod}) | Rs. ${s.totalAmount}`,
+        16,
+        y
+      );
+      y += 5;
+    });
+
+    doc.save('Ma_Shitala_Medizone_Executive_Report.pdf');
   };
 
   const navItems: Array<{ id: AdminTab; label: string; icon: React.ElementType }> = [
@@ -2050,6 +2112,13 @@ export const AdminDashboardView: React.FC<{
                 </div>
 
                 <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={handleExportPdfReport}
+                    className="px-3.5 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" /> Download Report PDF
+                  </button>
                   <button
                     type="button"
                     onClick={() => handleExportCsv('SALES')}

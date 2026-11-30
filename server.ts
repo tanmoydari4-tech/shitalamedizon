@@ -10,6 +10,9 @@ import {
   getOrCreateProfile,
   getBootstrapData,
   verifyDeliveryPincodeAndArea,
+  AUTHORIZED_ADMIN_CREDENTIALS,
+  AUTHORIZED_ADMIN_EMAILS,
+  isAuthorizedAdmin,
   profiles,
   staff,
   categories,
@@ -55,6 +58,18 @@ async function startServer() {
 
   app.use(express.json({ limit: '15mb' }));
 
+  // Enable CORS so GitHub Pages or external custom domains can communicate with the API
+  app.use((req, res, next) => {
+    res.header('Access-Control-Allow-Origin', '*');
+    res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+    res.header('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept, Authorization');
+    if (req.method === 'OPTIONS') {
+      res.sendStatus(200);
+      return;
+    }
+    next();
+  });
+
   // 1. Bootstrap endpoint (loads live PostgreSQL data)
   app.get('/api/bootstrap', optionalAuth, async (req: AuthRequest, res) => {
     try {
@@ -68,14 +83,18 @@ async function startServer() {
         );
       }
       const data = await getBootstrapData(uid);
-      res.json({ ...data, currentUserProfile: userProfile });
+      res.json({
+        ...data,
+        currentUserProfile: userProfile,
+        authorizedAdminEmails: AUTHORIZED_ADMIN_EMAILS,
+      });
     } catch (error: any) {
       console.error('Failed to load bootstrap data:', error);
       res.status(500).json({ error: error.message || 'Failed to load data' });
     }
   });
 
-  // 2. Authenticated User Profile & Role Management
+  // 2. Authenticated User Profile & Strict 2-ID Admin Authorization
   app.post('/api/auth/sync', requireAuth, async (req: AuthRequest, res) => {
     try {
       const uid = req.user!.uid;
@@ -100,10 +119,71 @@ async function startServer() {
     }
   });
 
+  // Dedicated 2-ID Admin Login Verification Endpoint
+  app.post('/api/auth/admin-login', async (req, res) => {
+    try {
+      await ensureSeeded();
+      const { adminIdOrEmail, password } = req.body;
+      const normalizedId = String(adminIdOrEmail || '').trim().toLowerCase();
+      const rawPassword = String(password || '').trim();
+
+      const matchedAdmin = AUTHORIZED_ADMIN_CREDENTIALS.find(
+        (cred) =>
+          (cred.adminId.toLowerCase() === normalizedId ||
+            cred.email.toLowerCase() === normalizedId) &&
+          cred.password === rawPassword
+      );
+
+      if (!matchedAdmin) {
+        return res.status(403).json({
+          error:
+            'Access Denied! Only the 2 Authorized Super Admin IDs (MSM-ADMIN-01 / tanmoydari4@gmail.com or MSM-ADMIN-02 / admin@mashitalamedizone.in) with a valid password can open the Admin Panel.',
+        });
+      }
+
+      const profile = await getOrCreateProfile(
+        `admin-${matchedAdmin.adminId.toLowerCase()}`,
+        matchedAdmin.email,
+        matchedAdmin.fullName,
+        '+91 98304 57210'
+      );
+
+      await db.insert(auditLogs).values({
+        actorUid: profile.uid,
+        actorName: matchedAdmin.fullName,
+        actorRole: 'SUPER_ADMIN',
+        action: 'ADMIN_PANEL_UNLOCKED',
+        entityType: 'ADMIN_AUTH',
+        entityId: matchedAdmin.adminId,
+        details: `Super Admin panel unlocked via Authorized ID ${matchedAdmin.adminId} (${matchedAdmin.email})`,
+      });
+
+      res.json({
+        authorized: true,
+        adminId: matchedAdmin.adminId,
+        email: matchedAdmin.email,
+        fullName: matchedAdmin.fullName,
+        role: 'SUPER_ADMIN',
+        profile,
+      });
+    } catch (error: any) {
+      res.status(500).json({ error: error.message || 'Admin login verification failed' });
+    }
+  });
+
   app.post('/api/auth/role', optionalAuth, async (req: AuthRequest, res) => {
     try {
       await ensureSeeded();
-      const { role, uid: bodyUid } = req.body;
+      const { role, uid: bodyUid, adminIdOrEmail } = req.body;
+      const callerEmailOrId = req.user?.email || adminIdOrEmail || '';
+
+      if (role !== 'CUSTOMER' && !isAuthorizedAdmin(callerEmailOrId)) {
+        return res.status(403).json({
+          error:
+            'Access Denied: Only the 2 Authorized Admin IDs can switch roles or open the Admin Panel.',
+        });
+      }
+
       const uid = req.user?.uid || bodyUid;
       if (uid) {
         const existing = await db.select().from(profiles).where(eq(profiles.uid, uid));
@@ -120,7 +200,7 @@ async function startServer() {
             action: 'ROLE_SWITCHED',
             entityType: 'PROFILE',
             entityId: String(updated[0].id),
-            details: `Switched active workspace role to ${role}`,
+            details: `Authorized Admin switched workspace role to ${role}`,
           });
           return res.json(updated[0]);
         }
@@ -1376,6 +1456,9 @@ async function startServer() {
       res.status(500).json({ error: error.message || 'Failed to mark notifications read' });
     }
   });
+
+  // Serve generated images from /src/assets in both dev and production
+  app.use('/src/assets', express.static(path.join(__dirname, 'src/assets')));
 
   // Vite middleware for development or static serving in production
   if (process.env.NODE_ENV !== 'production') {
