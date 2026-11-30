@@ -1,0 +1,6 @@
+{
+  "name": "Ma Shitala Medizone",
+  "description": "Complete Pharmacy E-Commerce, Doctor Appointment Booking, Area-Based Home Delivery, POS Billing & Inventory Management System.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
